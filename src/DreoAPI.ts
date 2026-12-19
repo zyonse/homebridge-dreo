@@ -7,13 +7,17 @@ import type { Logger } from 'homebridge';
 // User agent string for API requests
 const ua = 'dreo/2.8.1 (iPhone; iOS 18.0.0; Scale/3.00)';
 
+const CONTROL_DELAY_MS = 250;
+
 // Follows same request structure as the mobile app
 export default class DreoAPI {
   private readonly email: string;
   private readonly password: string;
   private readonly log: Logger;
+  private readonly controlQueue: {sn: string; command: Record<string, unknown>}[] = [];
+  private controlTimer?: NodeJS.Timeout;
   private access_token: string;
-  private ws!: DreoWebSocket;
+  private ws?: DreoWebSocket;
   public server: string;
 
   constructor(platform: DreoPlatform) {
@@ -136,12 +140,18 @@ export default class DreoAPI {
 
   // Close the websocket and stop reconnecting (called on Homebridge shutdown)
   public stopWebSocket() {
+    if (this.controlTimer) {
+      clearTimeout(this.controlTimer);
+      this.controlTimer = undefined;
+    }
+    this.controlQueue.length = 0;
     this.ws?.stop();
+    this.ws = undefined;
   }
 
   // Allow devices to add event listeners to the WebSocket
   public addEventListener(event, listener) {
-    this.ws.addEventListener(event, listener);
+    this.ws?.addEventListener(event, listener);
   }
 
   // Deliver a synthetic message to accessory listeners, using the same format as Dreo's own messages
@@ -175,13 +185,35 @@ export default class DreoAPI {
     this.injectMessage({devicesn: sn, method: 'device-online', reported: reported});
   }
 
-  // Send control commands to device (fan speed, power, etc)
-  public control(sn, command) {
-    this.ws.send(JSON.stringify({
-      'deviceSn': sn,
-      'method': 'control',
-      'params': command,
-      'timestamp': Date.now(),
-    }));
+  // Space writes across all devices sharing the socket, including writes from the same scene.
+  public control(sn: string, command: Record<string, unknown>) {
+    if (!this.ws) {
+      return;
+    }
+    this.controlQueue.push({sn, command});
+    if (!this.controlTimer) {
+      this.sendNextControl();
+    }
+  }
+
+  private sendNextControl() {
+    const next = this.controlQueue.shift();
+    if (!next || !this.ws) {
+      return;
+    }
+    this.controlTimer = setTimeout(() => {
+      this.controlTimer = undefined;
+      this.sendNextControl();
+    }, CONTROL_DELAY_MS);
+    try {
+      this.ws.send(JSON.stringify({
+        'deviceSn': next.sn,
+        'method': 'control',
+        'params': next.command,
+        'timestamp': Date.now(),
+      }));
+    } catch (error) {
+      this.log.error('error sending control command:', error);
+    }
   }
 }
