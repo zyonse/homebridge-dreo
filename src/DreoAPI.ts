@@ -1,22 +1,23 @@
 import axios from 'axios';
 import MD5 from 'crypto-js/md5';
-import ReconnectingWebSocket from 'reconnecting-websocket';
-import WebSocket from 'ws';
+import DreoWebSocket from './DreoWebSocket';
 import type { DreoPlatform } from './platform';
 import type { Logger } from 'homebridge';
 
 // User agent string for API requests
 const ua = 'dreo/2.8.1 (iPhone; iOS 18.0.0; Scale/3.00)';
 
+const CONTROL_DELAY_MS = 250;
+
 // Follows same request structure as the mobile app
 export default class DreoAPI {
   private readonly email: string;
   private readonly password: string;
   private readonly log: Logger;
-  private readonly controlDelayMs = 250;
+  private readonly controlQueue: {sn: string; command: Record<string, unknown>}[] = [];
+  private controlTimer?: NodeJS.Timeout;
   private access_token: string;
-  private ws!: WebSocket;
-  private controlQueue: Promise<void>;
+  private ws?: DreoWebSocket;
   public server: string;
 
   constructor(platform: DreoPlatform) {
@@ -25,7 +26,6 @@ export default class DreoAPI {
     this.password = platform.config.options?.password;
     this.server = 'us';
     this.access_token = '';
-    this.controlQueue = Promise.resolve();
   }
 
   // Get authentication token
@@ -125,62 +125,95 @@ export default class DreoAPI {
   // Open websocket for outgoing fan commands, websocket will auto-reconnect if a connection error occurs
   // Websocket is also used to monitor incoming state changes from hardware controls
   public async startWebSocket() {
-    // open websocket
-    const url = 'wss://wsb-'+this.server+'.dreo-tech.com/websocket?accessToken='+this.access_token+'&timestamp='+Date.now();
-    this.ws = new ReconnectingWebSocket(
-      url,
-      [],
-      {WebSocket: WebSocket});
+    this.ws = new DreoWebSocket(async (attempt) => {
+      // The URL is rebuilt for every attempt: the timestamp must be current, and the access token
+      // may have expired while we were disconnected. Re-authenticate once retries start failing.
+      if (attempt >= 2) {
+        this.log.debug('Refreshing access token before WebSocket reconnect');
+        await this.authenticate();
+      }
+      return 'wss://wsb-'+this.server+'.dreo-tech.com/websocket?accessToken='+this.access_token+'&timestamp='+Date.now();
+    }, this.log);
 
-    this.ws.addEventListener('error', error => {
-      this.log.debug('WebSocket', error);
-    });
+    this.ws.start();
+  }
 
-    this.ws.addEventListener('open', () => {
-      this.log.debug('WebSocket Opened');
-    });
-
-    this.ws.addEventListener('close', () => {
-      this.log.debug('WebSocket Closed');
-    });
-
-    // Keep connection open by sending empty packet every 15 seconds
-    setInterval(() => this.ws.send('2'), 15000);
+  // Close the websocket and stop reconnecting (called on Homebridge shutdown)
+  public stopWebSocket() {
+    if (this.controlTimer) {
+      clearTimeout(this.controlTimer);
+      this.controlTimer = undefined;
+    }
+    this.controlQueue.length = 0;
+    this.ws?.stop();
+    this.ws = undefined;
   }
 
   // Allow devices to add event listeners to the WebSocket
   public addEventListener(event, listener) {
-    this.ws.addEventListener(event, listener);
+    this.ws?.addEventListener(event, listener);
   }
 
-  // Send control commands to device (fan speed, power, etc)
-  public control(sn, command) {
-    this.controlQueue = this.controlQueue
-      .catch(() => undefined)
-      .then(() => this.sendControl(sn, command));
-
-    return this.controlQueue;
+  // Deliver a synthetic message to accessory listeners, using the same format as Dreo's own messages
+  public injectMessage(payload: object) {
+    this.ws?.dispatchMessage(JSON.stringify(payload));
   }
 
-  private async sendControl(sn, command) {
-    const payload = JSON.stringify({
-      'deviceSn': sn,
-      'method': 'control',
-      'params': command,
-      'timestamp': Date.now(),
-    });
+  // Report a device as unreachable, the same way Dreo does when a device drops off its network
+  public markUnreachable(sn: string) {
+    this.injectMessage({devicesn: sn, method: 'device-offline', reported: {}});
+  }
 
+  // Fetch a device's current state and deliver it the same way Dreo does when a device reconnects
+  public async refreshDevice(sn: string) {
+    const state = await this.getState(sn);
+    if (state === undefined) {
+      return;
+    }
+    const online = state.connected?.state ?? true;
+    if (!online) {
+      this.markUnreachable(sn);
+      return;
+    }
+    // State API values are wrapped as {key: {state: value}}; reports are flat {key: value}
+    const reported = {};
+    for (const [key, value] of Object.entries(state)) {
+      if (value && typeof value === 'object' && 'state' in value) {
+        reported[key] = (value as {state: unknown}).state;
+      }
+    }
+    this.injectMessage({devicesn: sn, method: 'device-online', reported: reported});
+  }
+
+  // Space writes across all devices sharing the socket, including writes from the same scene.
+  public control(sn: string, command: Record<string, unknown>) {
+    if (!this.ws) {
+      return;
+    }
+    this.controlQueue.push({sn, command});
+    if (!this.controlTimer) {
+      this.sendNextControl();
+    }
+  }
+
+  private sendNextControl() {
+    const next = this.controlQueue.shift();
+    if (!next || !this.ws) {
+      return;
+    }
+    this.controlTimer = setTimeout(() => {
+      this.controlTimer = undefined;
+      this.sendNextControl();
+    }, CONTROL_DELAY_MS);
     try {
-      this.ws.send(payload);
-      this.log.debug('Dreo control queue send:', payload);
+      this.ws.send(JSON.stringify({
+        'deviceSn': next.sn,
+        'method': 'control',
+        'params': next.command,
+        'timestamp': Date.now(),
+      }));
     } catch (error) {
       this.log.error('error sending control command:', error);
     }
-
-    await this.delay(this.controlDelayMs);
-  }
-
-  private delay(ms: number): Promise<void> {
-    return new Promise((resolve) => setTimeout(resolve, ms));
   }
 }
