@@ -1,5 +1,6 @@
 import WebSocket from 'ws';
 import type { Logger } from 'homebridge';
+import { redactLogSecrets } from './redactLogSecrets';
 
 // Reconnect backoff bounds
 const MIN_RECONNECT_DELAY = 1000;
@@ -121,16 +122,17 @@ export default class DreoWebSocket {
       return;
     }
 
-    let url: string;
+    let ws: WebSocket;
     try {
-      url = await this.getUrl(this.attempt);
-    } catch (error) {
-      this.log.debug('Could not build WebSocket URL:', error);
+      const url = await this.getUrl(this.attempt);
+      ws = new WebSocket(url);
+    } catch {
+      // URL errors can include the access token in the query string.
+      this.log.debug('Could not build WebSocket URL or create connection');
       this.scheduleReconnect();
       return;
     }
 
-    const ws = new WebSocket(url);
     this.ws = ws;
 
     // A hung TCP handshake would otherwise sit in CONNECTING until the OS gives up (~75s).
@@ -144,7 +146,11 @@ export default class DreoWebSocket {
     // Attached for the socket's entire lifetime. `ws` emits 'error' asynchronously (process.nextTick)
     // when a handshake is aborted; an unhandled 'error' event would take down the Homebridge process.
     ws.on('error', (error) => {
-      this.log.debug('WebSocket error:', error.message);
+      const url = new URL(ws.url);
+      const token = url.searchParams.get('accessToken') ?? '';
+      const rawToken = url.search.match(/[?&]accessToken=([^&]*)/)?.[1] ?? '';
+      const message = error.message.replace(/([?&]accessToken=)[^&\s#]*/gi, '$1[redacted]');
+      this.log.debug('WebSocket error:', redactLogSecrets(message, [token, rawToken]));
       this.emit('error', error);
     });
 

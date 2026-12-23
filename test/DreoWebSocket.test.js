@@ -129,6 +129,46 @@ test('the URL is rebuilt for every connection attempt', async (t) => {
   assert.deepStrictEqual(attempts.slice(0, 3), [0, 1, 2], 'attempt counter should advance');
 });
 
+test('URL construction and socket errors do not log access tokens', async (t) => {
+  const server = await new MockDreoServer().start();
+  const logs = [];
+  const log = { ...silentLog, debug: (...args) => logs.push(args), error: (...args) => logs.push(args) };
+  const token = 'example/access+token';
+  const encodedToken = encodeURIComponent(token);
+  const url = `${server.url}/?accessToken=${encodedToken}`;
+  const error = new Error(`Unexpected server response: 401 from ${url} (${token})`);
+  const client = new DreoWebSocket(async (attempt) => {
+    if (attempt === 0) {
+      throw error;
+    }
+    if (attempt === 1) {
+      return `invalid-url/?accessToken=${token}`;
+    }
+    return url;
+  }, log, fast);
+  t.after(async () => {
+    client.stop();
+    await server.stop();
+  });
+
+  let opened = false;
+  client.addEventListener('open', () => { opened = true; });
+  const listenerError = new TypeError('Invalid device report');
+  client.addEventListener('message', () => { throw listenerError; });
+  client.start();
+  assert.ok(await waitFor(() => opened));
+
+  client.ws.emit('error', error);
+  client.dispatchMessage('{}');
+  assert.ok(logs.some(([prefix, message]) => prefix === 'WebSocket error:'
+    && message === `Unexpected server response: 401 from ${server.url}/?accessToken=[redacted] ([redacted])`));
+  assert.ok(logs.some(([message, event, error]) => message === 'Error in WebSocket %s listener:'
+    && event === 'message' && error === listenerError));
+  const output = require('node:util').inspect(logs, { depth: null });
+  assert.ok(!output.includes(token));
+  assert.ok(!output.includes(encodedToken));
+});
+
 test('sends the keepalive while connected', async (t) => {
   const server = await new MockDreoServer().start();
   const client = new DreoWebSocket(async () => server.url, silentLog, fast);

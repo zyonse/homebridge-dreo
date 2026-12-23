@@ -1,11 +1,20 @@
 import axios from 'axios';
 import MD5 from 'crypto-js/md5';
 import DreoWebSocket from './DreoWebSocket';
+import { redactLogSecrets } from './redactLogSecrets';
 import type { DreoPlatform } from './platform';
 import type { Logger } from 'homebridge';
 
 // User agent string for API requests
 const ua = 'dreo/2.8.1 (iPhone; iOS 18.0.0; Scale/3.00)';
+
+// Axios errors retain the request body, headers, and response. Log only diagnostic fields.
+function describeError(error: unknown) {
+  if (axios.isAxiosError(error)) {
+    return {message: error.message, code: error.code, status: error.response?.status};
+  }
+  return {message: error instanceof Error ? error.message : 'Unknown error'};
+}
 
 // Follows same request structure as the mobile app
 export default class DreoAPI {
@@ -27,7 +36,7 @@ export default class DreoAPI {
   // Get authentication token
   public async authenticate() {
     let auth;
-    await axios.post('https://app-api-'+this.server+'.dreo-tech.com/api/oauth/login', {
+    const credentials = {
       'client_id': 'd8a56a73d93b427cad801116dc4d3188',
       'client_secret': '2ac9b179f7e84be58bb901d6ed8bf374',
       'email': this.email,
@@ -36,7 +45,8 @@ export default class DreoAPI {
       'himei': '463299817f794e52a228868167df3f34',
       'password': MD5(this.password).toString(),  // MD5 hash is sent instead of actual password
       'scope': 'all',
-    }, {
+    };
+    await axios.post('https://app-api-'+this.server+'.dreo-tech.com/api/oauth/login', credentials, {
       params: {
         'timestamp': Date.now(),
       },
@@ -50,17 +60,25 @@ export default class DreoAPI {
     })
       .then((response) => {
         const payload = response.data;
-        if (payload.data && payload.data.access_token) {
+        if (payload?.data?.access_token) {
           // Auth success
           auth = payload.data;
           this.access_token = auth.access_token;
         } else {
-          this.log.error('error retrieving token:', payload.msg);
+          const secrets = [credentials.email, credentials.password, credentials.client_secret, this.password, this.access_token];
+          const message = typeof payload?.msg === 'string' && payload.msg.trim()
+            ? redactLogSecrets(payload.msg, secrets)
+            : 'Authentication response did not contain an access token';
+          const code = typeof payload?.code === 'string' ? redactLogSecrets(payload.code, secrets) : payload?.code;
+          this.log.error('error retrieving token:', {
+            message,
+            code: typeof code === 'string' || typeof code === 'number' ? code : undefined,
+          });
           auth = undefined;
         }
       })
       .catch((error) => {
-        this.log.error('error retrieving token:', error);
+        this.log.error('error retrieving token:', describeError(error));
         auth = undefined;
       });
     return auth;
@@ -86,7 +104,7 @@ export default class DreoAPI {
         devices = response.data.data.list;
       })
       .catch((error) => {
-        this.log.error('error retrieving device list:', error);
+        this.log.error('error retrieving device list:', describeError(error));
         devices = undefined;
       });
     return devices;
@@ -112,7 +130,7 @@ export default class DreoAPI {
         state = response.data.data.mixed;
       })
       .catch((error) => {
-        this.log.error('error retrieving device state:', error);
+        this.log.error('error retrieving device state:', describeError(error));
         state = undefined;
       });
     return state;
