@@ -129,6 +129,38 @@ test('the URL is rebuilt for every connection attempt', async (t) => {
   assert.deepStrictEqual(attempts.slice(0, 3), [0, 1, 2], 'attempt counter should advance');
 });
 
+test('URL construction and socket errors do not log access tokens', async (t) => {
+  const server = await new MockDreoServer().start();
+  const logs = [];
+  const log = { ...silentLog, debug: (...args) => logs.push(args), error: (...args) => logs.push(args) };
+  const token = 'example-access-token';
+  const error = new Error(`Failed to connect to ${server.url}/?accessToken=${token}`);
+  const client = new DreoWebSocket(async (attempt) => {
+    if (attempt === 0) {
+      throw error;
+    }
+    if (attempt === 1) {
+      return `invalid-url/?accessToken=${token}`;
+    }
+    return `${server.url}/?accessToken=${token}`;
+  }, log, fast);
+  t.after(async () => {
+    client.stop();
+    await server.stop();
+  });
+
+  let opened = false;
+  client.addEventListener('open', () => { opened = true; });
+  client.addEventListener('error', (error) => { throw error; });
+  client.start();
+  assert.ok(await waitFor(() => opened));
+
+  client.ws.emit('error', error);
+  assert.ok(logs.some(([message]) => message === 'WebSocket error'));
+  assert.ok(logs.some(([message, event]) => message === 'Error in WebSocket %s listener' && event === 'error'));
+  assert.ok(!require('node:util').inspect(logs, { depth: null }).includes(token));
+});
+
 test('sends the keepalive while connected', async (t) => {
   const server = await new MockDreoServer().start();
   const client = new DreoWebSocket(async () => server.url, silentLog, fast);

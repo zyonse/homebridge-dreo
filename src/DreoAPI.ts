@@ -7,6 +7,14 @@ import type { Logger } from 'homebridge';
 // User agent string for API requests
 const ua = 'dreo/2.8.1 (iPhone; iOS 18.0.0; Scale/3.00)';
 
+// Axios errors retain the request body, headers, and response. Log only diagnostic fields.
+function describeError(error: unknown) {
+  if (axios.isAxiosError(error)) {
+    return {message: error.message, code: error.code, status: error.response?.status};
+  }
+  return {message: error instanceof Error ? error.message : 'Unknown error'};
+}
+
 // Follows same request structure as the mobile app
 export default class DreoAPI {
   private readonly email: string;
@@ -55,12 +63,12 @@ export default class DreoAPI {
           auth = payload.data;
           this.access_token = auth.access_token;
         } else {
-          this.log.error('error retrieving token:', payload.msg);
+          this.log.error('error retrieving token:', 'Authentication response did not contain an access token');
           auth = undefined;
         }
       })
       .catch((error) => {
-        this.log.error('error retrieving token:', error);
+        this.log.error('error retrieving token:', describeError(error));
         auth = undefined;
       });
     return auth;
@@ -86,7 +94,7 @@ export default class DreoAPI {
         devices = response.data.data.list;
       })
       .catch((error) => {
-        this.log.error('error retrieving device list:', error);
+        this.log.error('error retrieving device list:', describeError(error));
         devices = undefined;
       });
     return devices;
@@ -112,7 +120,7 @@ export default class DreoAPI {
         state = response.data.data.mixed;
       })
       .catch((error) => {
-        this.log.error('error retrieving device state:', error);
+        this.log.error('error retrieving device state:', describeError(error));
         state = undefined;
       });
     return state;

@@ -121,16 +121,17 @@ export default class DreoWebSocket {
       return;
     }
 
-    let url: string;
+    let ws: WebSocket;
     try {
-      url = await this.getUrl(this.attempt);
-    } catch (error) {
-      this.log.debug('Could not build WebSocket URL:', error);
+      const url = await this.getUrl(this.attempt);
+      ws = new WebSocket(url);
+    } catch {
+      // URL errors can include the access token in the query string.
+      this.log.debug('Could not build WebSocket URL or create connection');
       this.scheduleReconnect();
       return;
     }
 
-    const ws = new WebSocket(url);
     this.ws = ws;
 
     // A hung TCP handshake would otherwise sit in CONNECTING until the OS gives up (~75s).
@@ -144,7 +145,7 @@ export default class DreoWebSocket {
     // Attached for the socket's entire lifetime. `ws` emits 'error' asynchronously (process.nextTick)
     // when a handshake is aborted; an unhandled 'error' event would take down the Homebridge process.
     ws.on('error', (error) => {
-      this.log.debug('WebSocket error:', error.message);
+      this.log.debug('WebSocket error');
       this.emit('error', error);
     });
 
@@ -262,8 +263,8 @@ export default class DreoWebSocket {
       // One misbehaving accessory must not stop the others from receiving updates
       try {
         listener(payload);
-      } catch (error) {
-        this.log.error('Error in WebSocket %s listener:', event, error);
+      } catch {
+        this.log.error('Error in WebSocket %s listener', event);
       }
     });
   }
