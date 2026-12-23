@@ -1,6 +1,7 @@
 import axios from 'axios';
 import MD5 from 'crypto-js/md5';
 import DreoWebSocket from './DreoWebSocket';
+import { redactLogSecrets } from './redactLogSecrets';
 import type { DreoPlatform } from './platform';
 import type { Logger } from 'homebridge';
 
@@ -35,7 +36,7 @@ export default class DreoAPI {
   // Get authentication token
   public async authenticate() {
     let auth;
-    await axios.post('https://app-api-'+this.server+'.dreo-tech.com/api/oauth/login', {
+    const credentials = {
       'client_id': 'd8a56a73d93b427cad801116dc4d3188',
       'client_secret': '2ac9b179f7e84be58bb901d6ed8bf374',
       'email': this.email,
@@ -44,7 +45,8 @@ export default class DreoAPI {
       'himei': '463299817f794e52a228868167df3f34',
       'password': MD5(this.password).toString(),  // MD5 hash is sent instead of actual password
       'scope': 'all',
-    }, {
+    };
+    await axios.post('https://app-api-'+this.server+'.dreo-tech.com/api/oauth/login', credentials, {
       params: {
         'timestamp': Date.now(),
       },
@@ -58,12 +60,20 @@ export default class DreoAPI {
     })
       .then((response) => {
         const payload = response.data;
-        if (payload.data && payload.data.access_token) {
+        if (payload?.data?.access_token) {
           // Auth success
           auth = payload.data;
           this.access_token = auth.access_token;
         } else {
-          this.log.error('error retrieving token:', 'Authentication response did not contain an access token');
+          const secrets = [credentials.email, credentials.password, credentials.client_secret, this.password, this.access_token];
+          const message = typeof payload?.msg === 'string' && payload.msg.trim()
+            ? redactLogSecrets(payload.msg, secrets)
+            : 'Authentication response did not contain an access token';
+          const code = typeof payload?.code === 'string' ? redactLogSecrets(payload.code, secrets) : payload?.code;
+          this.log.error('error retrieving token:', {
+            message,
+            code: typeof code === 'string' || typeof code === 'number' ? code : undefined,
+          });
           auth = undefined;
         }
       })

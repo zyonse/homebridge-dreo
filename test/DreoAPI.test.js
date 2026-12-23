@@ -58,12 +58,32 @@ for (const [method, prefix] of [
   }
 }
 
-test('authenticate omits server-provided error text when no token is returned', async (t) => {
+test('authenticate preserves the rejection reason and code while redacting echoed credentials', async (t) => {
   const logs = [];
-  t.mock.method(axios, 'post', async () => ({ data: { msg: email } }));
+  t.mock.method(axios, 'post', async (_url, credentials) => ({
+    data: {
+      code: `LOGIN_DENIED ${credentials.client_secret}`,
+      msg: `Account locked: ${credentials.email} ${email} ${credentials.password} ${credentials.client_secret} ${password}`,
+    },
+  }));
   assert.equal(await createAPI(logs).authenticate(), undefined);
-  assert.deepEqual(logs, [['error retrieving token:', 'Authentication response did not contain an access token']]);
+  assert.deepEqual(logs, [['error retrieving token:', {
+    message: 'Account locked: [redacted] [redacted] [redacted] [redacted] [redacted]',
+    code: 'LOGIN_DENIED [redacted]',
+  }]]);
 });
+
+for (const msg of [undefined, { email }]) {
+  test(`authenticate falls back to a safe message when msg is ${typeof msg}`, async (t) => {
+    const logs = [];
+    t.mock.method(axios, 'post', async () => ({ data: { code: 401, msg } }));
+    assert.equal(await createAPI(logs).authenticate(), undefined);
+    assert.deepEqual(logs, [['error retrieving token:', {
+      message: 'Authentication response did not contain an access token',
+      code: 401,
+    }]]);
+  });
+}
 
 test('non-Axios errors and non-Error rejections produce safe summaries', async (t) => {
   const logs = [];

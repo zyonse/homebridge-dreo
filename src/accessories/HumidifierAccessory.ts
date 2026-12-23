@@ -209,8 +209,8 @@ export class HumidifierAccessory extends BaseAccessory {
             Object.keys(data.reported).forEach(key => this.processReportedKey(key, data.reported!));
           }
         }
-      } catch {
-        this.platform.log.error('Failed to parse incoming message');
+      } catch (error) {
+        this.platform.log.error('Failed to parse incoming message: %s', error);
       }
     });
   }

@@ -1,5 +1,6 @@
 import WebSocket from 'ws';
 import type { Logger } from 'homebridge';
+import { redactLogSecrets } from './redactLogSecrets';
 
 // Reconnect backoff bounds
 const MIN_RECONNECT_DELAY = 1000;
@@ -145,7 +146,11 @@ export default class DreoWebSocket {
     // Attached for the socket's entire lifetime. `ws` emits 'error' asynchronously (process.nextTick)
     // when a handshake is aborted; an unhandled 'error' event would take down the Homebridge process.
     ws.on('error', (error) => {
-      this.log.debug('WebSocket error');
+      const url = new URL(ws.url);
+      const token = url.searchParams.get('accessToken') ?? '';
+      const rawToken = url.search.match(/[?&]accessToken=([^&]*)/)?.[1] ?? '';
+      const message = error.message.replace(/([?&]accessToken=)[^&\s#]*/gi, '$1[redacted]');
+      this.log.debug('WebSocket error:', redactLogSecrets(message, [token, rawToken]));
       this.emit('error', error);
     });
 
@@ -263,8 +268,8 @@ export default class DreoWebSocket {
       // One misbehaving accessory must not stop the others from receiving updates
       try {
         listener(payload);
-      } catch {
-        this.log.error('Error in WebSocket %s listener', event);
+      } catch (error) {
+        this.log.error('Error in WebSocket %s listener:', event, error);
       }
     });
   }
